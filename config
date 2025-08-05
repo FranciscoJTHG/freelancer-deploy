@@ -1,0 +1,8 @@
+Host vagrant-nuevo
+  HostName 192.168.56.10
+  User vagrant
+  Port 22
+  IdentityFile /ruta/a/la/clave/privada/id_rsa
+  UserKnownHostsFile /dev/null
+  StrictHostKeyChecking no
+  PasswordAuthentication yes

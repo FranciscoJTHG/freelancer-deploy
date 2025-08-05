@@ -1,0 +1,185 @@
+---
+- name: Despliegue Fullstack Freelancer
+  hosts: all
+  become: yes
+  vars_files:
+    - files/vars.yml
+
+  vars:
+    web_root: "/var/www/freelancer"
+    ssl_cert_path: "/etc/ssl/certs/nginx-selfsigned.crt"
+    ssl_key_path: "/etc/ssl/private/nginx-selfsigned.key"
+
+  tasks:
+    - name: Instalar dependencias básicas
+      apt:
+        name: ["nginx", "unzip", "wget", "openssl"]
+        state: present
+        update_cache: yes
+
+    - name: Crear directorio para clave privada SSL
+      file:
+        path: /etc/ssl/private
+        state: directory
+        mode: '0700'
+
+    - name: Generar clave privada SSL (RSA 4096)
+      community.crypto.openssl_privatekey:
+        path: "{{ ssl_key_path }}"
+        size: 4096
+        mode: '0600'
+
+    - name: Generar certificado SSL autofirmado
+      community.crypto.x509_certificate:
+        path: "{{ ssl_cert_path }}"
+        privatekey_path: "{{ ssl_key_path }}"
+        provider: selfsigned
+
+    - name: Crear alias 'edit-web' para el usuario vagrant
+      lineinfile:
+        path: /home/vagrant/.bashrc
+        line: "alias edit-web='cd {{ web_root }}'"
+        create: yes
+        owner: vagrant
+        group: vagrant
+        mode: '0644'
+
+    - name: Crear archivo de información para conexión SSH
+      copy:
+        dest: /home/vagrant/vs_code_ssh_info.txt
+        content: |
+          ===============================================================
+          CONEXIÓN SSH CON VS CODE (REMOTE - SSH)
+          ===============================================================
+          Para conectar VS Code a esta máquina virtual de forma segura:
+
+          1. En tu propia máquina (no en esta VM), abre una terminal.
+          2. Ejecuta el comando:
+              vagrant ssh-config
+
+          3. Copia la salida completa de ese comando.
+          4. En VS Code, presiona Ctrl+Shift+P y busca "Remote-SSH: Open SSH Configuration File...".
+          5. Pega el contenido copiado en tu archivo de configuración de SSH (por ejemplo, ~/.ssh/config).
+          6. Ahora podrás conectarte directamente desde VS Code al host llamado 'default'.
+          ===============================================================
+        owner: vagrant
+        group: vagrant
+        mode: '0644'
+
+    - name: Crear README.txt con información general del entorno
+      copy:
+        dest: /home/vagrant/README.txt
+        content: |
+          ===============================================================
+          ENTORNO DE DESARROLLO LISTO
+          ===============================================================
+          - Nginx está instalado y sirviendo el contenido web.
+          - El sitio web está disponible en HTTP y HTTPS.
+          - El acceso SSH está gestionado por Vagrant para mayor seguridad.
+
+          ACCESO AL SITIO WEB:
+          - HTTP:  http://{{ vm_ip }}
+          - HTTPS: https://{{ vm_ip }}
+            (Deberás aceptar la advertencia de seguridad del navegador por el certificado autofirmado).
+
+          ACCESO SSH:
+          - Desde la terminal: vagrant ssh
+          - Con VS Code: Revisa el archivo vs_code_ssh_info.txt en este mismo directorio.
+
+          DIRECTORIO WEB:
+          Los archivos del sitio se encuentran en: {{ web_root }}
+          Puedes usar el alias 'edit-web' para navegar allí rápidamente.
+          ===============================================================
+        owner: vagrant
+        group: vagrant
+        mode: '0644'
+
+    - name: Crear directorio web
+      file:
+        path: "{{ web_root }}"
+        state: directory
+        mode: '0755'
+
+    - name: Descargar y descomprimir el template
+      unarchive:
+        src: "{{ repo_url }}"
+        dest: "/tmp/"
+        remote_src: yes
+        creates: "/tmp/startbootstrap-freelancer-gh-pages"
+
+    - name: Mover contenido del template al directorio web
+      copy:
+        src: "/tmp/startbootstrap-freelancer-gh-pages/"
+        dest: "{{ web_root }}/"
+        remote_src: yes
+        owner: www-data
+        group: www-data
+
+    - name: Añadir usuario vagrant al grupo www-data
+      user:
+        name: vagrant
+        groups: www-data
+        append: yes
+
+    - name: Encontrar todos los directorios dentro de web_root
+      find:
+        paths: "{{ web_root }}"
+        file_type: directory
+      register: web_dirs
+
+    - name: Encontrar todos los archivos dentro de web_root
+      find:
+        paths: "{{ web_root }}"
+        file_type: file
+      register: web_files
+
+    - name: Establecer permisos de edición para el grupo en directorios
+      file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0775'
+      with_items: "{{ web_dirs.files }}"
+
+    - name: Establecer permisos de edición para el grupo en archivos
+      file:
+        path: "{{ item.path }}"
+        state: file
+        owner: www-data
+        group: www-data
+        mode: '0664'
+      with_items: "{{ web_files.files }}"
+      notify: Restart Nginx
+
+    - name: Limpiar archivos temporales
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/startbootstrap-freelancer-gh-pages"
+
+    - name: Configurar Nginx con la plantilla
+      template:
+        src: files/nginx.conf
+        dest: /etc/nginx/sites-available/freelancer
+      notify: Restart Nginx
+
+    - name: Habilitar el sitio en Nginx
+      file:
+        src: /etc/nginx/sites-available/freelancer
+        dest: /etc/nginx/sites-enabled/freelancer
+        state: link
+      notify: Restart Nginx
+
+    - name: Eliminar el sitio por defecto de Nginx
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Restart Nginx
+
+  handlers:
+    - name: Restart Nginx
+      service:
+        name: nginx
+        state: restarted
